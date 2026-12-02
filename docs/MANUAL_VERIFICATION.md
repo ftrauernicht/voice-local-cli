@@ -412,3 +412,19 @@ a human.
     hand; the stable-location move still needs a human on a real GPU run after updating to the
     fixed build -- confirm Live/Call loads the GPU pipeline and reaches "recording", and that a
     later app update no longer triggers a re-download.
+
+25. **CUDA transcription crashed mid-run with "Library cublas64_12.dll is not found or cannot
+    be loaded" on a real NVIDIA machine (2026-12-02), the first ever to exercise the CUDA path
+    (item 20's open prerequisite).** An NVIDIA GPU with a driver is enough for
+    `_cuda_backend.try_load_model` to *construct* the faster-whisper model, so detection passed
+    -- but the cuBLAS/cuDNN CUDA-12 runtime libraries weren't installed, and that only surfaces
+    when a matmul actually runs, i.e. during the first real transcription. The CUDA path had no
+    fallback (unlike the OpenVINO path), so the session crashed instead of degrading. Fixed by
+    running a one-second warm-up inference inside `try_load_model` (no `vad_filter`, so the
+    encoder actually executes): a missing/mismatched cuBLAS or cuDNN now fails during the
+    availability check, which returns None and lets `auto` fall back to OpenVINO/CPU cleanly.
+    Covered by engine tests (warm-up is invoked and consumed on success; a warm-up that raises
+    returns None and warns -- the regression case). **Not verifiable by CI:** no hosted runner
+    has an NVIDIA GPU. Two things still need a human on a real NVIDIA machine: with cuBLAS/cuDNN
+    installed, that `--backend auto` actually accelerates on CUDA; and without them, that the
+    warm-up now triggers the clean fallback instead of the mid-transcription crash.

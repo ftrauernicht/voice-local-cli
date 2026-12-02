@@ -31,15 +31,36 @@ def is_gpu_present() -> bool:
 
 
 def try_load_model(model_size: str):
-    """Attempts to load a faster-whisper model on the GPU via CUDA. Returns None on any
-    failure (no GPU, missing/mismatched cuBLAS or cuDNN, out of VRAM, ...) instead of
-    raising -- this can't be predicted cheaply ahead of time, so attempting the load itself
-    is the real availability check (see module docstring)."""
+    """Attempts to load a faster-whisper model on the GPU via CUDA and run one tiny warm-up
+    inference. Returns None on any failure (no GPU, missing/mismatched cuBLAS or cuDNN, out
+    of VRAM, ...) instead of raising -- this can't be predicted cheaply ahead of time, so
+    attempting the load *and a real compute* is the only reliable availability check (see
+    module docstring). The warm-up matters: constructing the model succeeds even when the
+    cuBLAS/cuDNN runtime is missing, and the failure only surfaces once a matmul actually
+    runs on the device -- doing that here turns a later mid-transcription crash into a clean
+    fallback."""
     from faster_whisper import WhisperModel
 
     try:
-        return WhisperModel(model_size, device="cuda", compute_type="float16")
+        model = WhisperModel(model_size, device="cuda", compute_type="float16")
+        _warm_up(model)
+        return model
     except Exception as exc:
         if is_gpu_present():
             c.warn(f"NVIDIA GPU found but CUDA transcription failed to load, falling back: {exc}")
         return None
+
+
+def _warm_up(model) -> None:
+    """Forces the CUDA compute libraries (cuBLAS/cuDNN) to load now, during the availability
+    check, by running one short inference -- rather than deferring it to the first real
+    transcription, where a missing or mismatched library would crash the run instead of
+    letting try_load_model() fall back. Deliberately no vad_filter, so the encoder actually
+    runs on the (silent) audio and the GPU matmul -- and thus the library load -- happens."""
+    import numpy as np
+
+    segments, _info = model.transcribe(np.zeros(16000, dtype=np.float32), language="en")
+    # faster-whisper yields segments lazily, so the GPU work (and the cuBLAS/cuDNN load)
+    # only happens while the generator is consumed -- force that here.
+    for _ in segments:
+        pass
