@@ -27,6 +27,7 @@ public static class DictateEngineArguments
             "--backend", settings.Backend,
             "--language", settings.Language,
             "--focus-guard", settings.FocusGuard,
+            "--rdp-type-delay", settings.RdpTypeDelaySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--out", logPath,
         ];
     }

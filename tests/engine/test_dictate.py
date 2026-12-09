@@ -162,6 +162,30 @@ class TestProcessAndType:
         monkeypatch.setattr(d._window, "in_rdp_context", lambda: True)
         assert d.active_window_title() == "(RDP)"
 
+    def test_rdp_typing_is_paced_with_the_delay(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(d._window, "in_rdp_context", lambda: True)
+        path, offset = self._setup(tmp_path, _tone(1.0))
+        calls = []
+        with patch.object(d._keystrokes, "type_text", lambda *a, **k: calls.append(a)):
+            with open(tmp_path / "log.txt", "w") as f:
+                d.process_and_type(
+                    path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "(RDP)", "unicode", "on", 0.02
+                )
+        # (text, method, per_key_delay) -- the RDP delay is passed through.
+        assert calls[0][2] == 0.02
+
+    def test_local_typing_is_not_paced(self, tmp_path):
+        # not_rdp_by_default fixture keeps this a non-RDP window: no per-key delay.
+        path, offset = self._setup(tmp_path, _tone(1.0))
+        calls = []
+        with patch.object(d, "active_window_title", lambda: "SameWindow"), \
+             patch.object(d._keystrokes, "type_text", lambda *a, **k: calls.append(a)):
+            with open(tmp_path / "log.txt", "w") as f:
+                d.process_and_type(
+                    path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "SameWindow", "unicode", "on", 0.02
+                )
+        assert calls[0][2] == 0.0
+
     def test_typing_failure_is_caught_and_warned_not_raised(self, tmp_path, capsys):
         # The text is already in the log by the time typing runs, so a failed injection must
         # warn and keep the loop alive, never propagate and kill the dictation session.

@@ -16,8 +16,9 @@ though nothing in this repo currently enforces it automatically.
 
 Run `<script>.py --help` for the full flag list (chunking/pause tuning, `--backend`,
 `--language`, output paths, dictate.py's `--type-method {unicode,pyautogui}` for how text is
-injected into the focused window, and dictate.py's `--focus-guard {on,off}` for the
-focus-change safeguard) -- flags are considered part of this contract too;
+injected into the focused window, dictate.py's `--focus-guard {on,off}` for the focus-change
+safeguard, and dictate.py's `--rdp-type-delay <seconds>` for pacing keystrokes over Remote
+Desktop) -- flags are considered part of this contract too;
 renaming one without updating this file and any consumer is the kind of change this document
 exists to prevent.
 

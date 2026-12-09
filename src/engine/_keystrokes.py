@@ -23,9 +23,18 @@ visible instead of silent.
 pyautogui is kept as an explicit fallback (`type_text(text, method="pyautogui")`) for the
 rare window SendInput can't reach -- so this is never worse than before, only better by
 default. See dictate.py's --type-method and docs/MANUAL_VERIFICATION.md.
+
+One batch of events is injected in a single SendInput call, which is atomic and lossless on
+a local desktop. Over Remote Desktop it is not: mstsc has to translate and forward every
+KEYEVENTF_UNICODE event across the RDP channel, and a burst with no spacing gets dropped and
+reordered (lost word-starts, duplicated fragments). `per_key_delay` paces the injection --
+one character's events per call with a short sleep between -- so the channel keeps up. The
+caller passes a non-zero delay only over RDP (see dictate.py), leaving the fast single-batch
+path untouched locally.
 """
 
 import ctypes
+import time
 from ctypes import wintypes
 
 INPUT_KEYBOARD = 1
@@ -98,20 +107,20 @@ def _events_for_text(text: str) -> list[INPUT]:
     return events
 
 
-def type_text(text: str, method: str = "unicode") -> None:
+def type_text(text: str, method: str = "unicode", per_key_delay: float = 0.0) -> None:
     """Types `text` into the currently focused window. `method` "unicode" (default) injects
     each character by its Unicode code point via SendInput; "pyautogui" uses the old
-    pyautogui.write() path as a fallback. Never touches the clipboard."""
+    pyautogui.write() path as a fallback. `per_key_delay` > 0 paces the Unicode path for
+    Remote Desktop (see module doc); 0 sends one atomic batch. Never touches the clipboard."""
     if not text:
         return
     if method == "pyautogui":
         _type_with_pyautogui(text)
         return
-    _type_with_sendinput(text)
+    _type_with_sendinput(text, per_key_delay)
 
 
-def _type_with_sendinput(text: str) -> None:
-    events = _events_for_text(text)
+def _send_events(events: list[INPUT]) -> None:
     if not events:
         return
     array = (INPUT * len(events))(*events)
@@ -120,6 +129,17 @@ def _type_with_sendinput(text: str) -> None:
         # Fewer events than requested means the injection was (partly) rejected -- 0 is
         # usually a wrong cbSize or a more-privileged foreground window blocking input (UIPI).
         raise OSError(f"SendInput injected {sent} of {len(events)} events (last error {ctypes.get_last_error()})")
+
+
+def _type_with_sendinput(text: str, per_key_delay: float = 0.0) -> None:
+    if per_key_delay <= 0:
+        _send_events(_events_for_text(text))
+        return
+    # Paced for Remote Desktop: one character's events per call (a surrogate pair stays
+    # together), with a short sleep between, so the RDP channel doesn't drop or reorder them.
+    for char in text:
+        _send_events(_events_for_text(char))
+        time.sleep(per_key_delay)
 
 
 def _type_with_pyautogui(text: str) -> None:

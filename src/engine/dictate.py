@@ -60,6 +60,7 @@ VAD_FRAME_MS = 30  # webrtcvad only allows 10/20/30ms frames
 VAD_FRAME_SAMPLES = SAMPLE_RATE * VAD_FRAME_MS // 1000  # 480
 VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * 2  # 16-bit mono
 POLL_SECONDS = 0.2  # how often newly available frames are checked
+RDP_LABEL = "(RDP)"  # active_window_title()'s placeholder over Remote Desktop
 
 
 def active_window_title() -> str:
@@ -73,7 +74,7 @@ def active_window_title() -> str:
     See _window.in_rdp_context() and the --focus-guard flag.
     """
     if _window.in_rdp_context():
-        return "(RDP)"
+        return RDP_LABEL
     try:
         import pygetwindow as gw
 
@@ -110,6 +111,7 @@ def process_and_type(
     window_before: str,
     type_method: str = "unicode",
     focus_guard: str = "on",
+    rdp_type_delay: float = 0.01,
 ) -> str | None:
     """Transcribes an audio chunk and types it, provided the focus-change guard allows it.
     Returns the transcribed text (even if it was only logged instead of typed), or None if
@@ -120,6 +122,10 @@ def process_and_type(
     because active_window_title() then reports a constant label (see there). "off" disables
     the guard entirely and always types -- the manual override for an RDP setup the automatic
     detection doesn't catch.
+
+    `rdp_type_delay` is the per-character pause used only when typing over RDP (window label
+    "(RDP)"), to stop the keystroke burst being dropped/reordered through mstsc; locally the
+    fast single-batch injection is used regardless.
     """
     if end_frame <= start_frame:
         return None
@@ -143,8 +149,11 @@ def process_and_type(
     else:
         print(f"{ts} [{window_now}] {text}")
         c.state("typing", window=window_now)
+        # Pace the keystrokes over RDP, where a zero-delay burst gets dropped/reordered on the
+        # way through mstsc; locally (any other window) keep the fast single-batch injection.
+        per_key_delay = rdp_type_delay if window_now == RDP_LABEL else 0.0
         try:
-            _keystrokes.type_text(text + " ", type_method)
+            _keystrokes.type_text(text + " ", type_method, per_key_delay)
         except Exception as exc:
             # Typing is the last step; the text is already in the log file, so a failed
             # injection must not take down the dictation loop -- warn and keep listening.
@@ -231,6 +240,15 @@ def main() -> None:
         "-- the manual override for an RDP setup the automatic detection doesn't catch.",
     )
     parser.add_argument(
+        "--rdp-type-delay",
+        type=float,
+        default=0.01,
+        help="Per-character pause (seconds) when typing over Remote Desktop, so the keystroke "
+        "burst isn't dropped or reordered on its way through the RDP client. Only applies in an "
+        "RDP context; local typing is unaffected. Raise it (e.g. 0.02-0.03) if characters still "
+        "get lost on a slow connection, lower it for snappier typing.",
+    )
+    parser.add_argument(
         "--stale-after",
         type=float,
         default=16.0,
@@ -309,6 +327,7 @@ def main() -> None:
                     window_before,
                     args.type_method,
                     args.focus_guard,
+                    args.rdp_type_delay,
                 )
                 if text:
                     session_texts.append(text)
@@ -358,6 +377,7 @@ def main() -> None:
                     window_before,
                     args.type_method,
                     args.focus_guard,
+                    args.rdp_type_delay,
                 )
                 if text:
                     session_texts.append(text)

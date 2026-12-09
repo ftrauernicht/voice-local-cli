@@ -20,6 +20,10 @@ namespace VoiceLocalCli.Domain;
 /// since a chunk started, so text can't land in the wrong window; it relaxes automatically
 /// over Remote Desktop. "off" always types -- the manual override for an RDP setup the
 /// automatic detection doesn't catch.</param>
+/// <param name="RdpTypeDelaySeconds">Per-character pause when typing over Remote Desktop, so
+/// the keystroke burst isn't dropped or reordered on its way through the RDP client. Only
+/// applies in an RDP context; local typing is unaffected. Raise it on a slow connection if
+/// characters still get lost.</param>
 public sealed record DictationSettings(
     string Microphone,
     double PauseSeconds = 1.0,
@@ -28,4 +32,5 @@ public sealed record DictationSettings(
     string Backend = "auto",
     string Language = "de",
     double StaleAfterSeconds = 16.0,
-    string FocusGuard = "on");
+    string FocusGuard = "on",
+    double RdpTypeDelaySeconds = 0.01);

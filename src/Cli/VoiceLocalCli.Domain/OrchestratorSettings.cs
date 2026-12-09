@@ -9,6 +9,10 @@ namespace VoiceLocalCli.Domain;
 /// <param name="DictationFocusGuard">Dictate's focus-change guard: "on" (default, relaxes
 /// automatically over Remote Desktop) or "off" (always type). Passed through to dictate.py's
 /// <c>--focus-guard</c>. See <see cref="DictationSettings.FocusGuard"/>.</param>
+/// <param name="DictationRdpTypeDelaySeconds">Per-character typing pause over Remote Desktop,
+/// passed through to dictate.py's <c>--rdp-type-delay</c>. See
+/// <see cref="DictationSettings.RdpTypeDelaySeconds"/>.</param>
 public sealed record OrchestratorSettings(
     string? RecordingsDirectory = null,
-    string DictationFocusGuard = "on");
+    string DictationFocusGuard = "on",
+    double DictationRdpTypeDelaySeconds = 0.01);
