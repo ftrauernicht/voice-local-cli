@@ -75,4 +75,5 @@ py-modules = [
     "_align_backend",
     "_cuda_backend",
     "_keystrokes",
+    "_window",
 ]

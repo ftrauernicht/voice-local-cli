@@ -44,6 +44,7 @@ import webrtcvad
 import _console as c
 import _hotwords
 import _keystrokes
+import _window
 from transcribe_live import (
     SAMPLE_RATE,
     available_frames,
@@ -62,6 +63,17 @@ POLL_SECONDS = 0.2  # how often newly available frames are checked
 
 
 def active_window_title() -> str:
+    """Title of the focused window, for the focus-change guard and the log line.
+
+    Over Remote Desktop this returns a fixed "(RDP)" placeholder *without* querying the
+    window, for two reasons at once: the normal query (GetWindowText) is synchronous and
+    stalls while an RDP session connects/disconnects, and a varying/empty result would make
+    the guard wrongly suppress typing. A constant label means both the before and after
+    reading are equal, so the guard passes and dictation keeps working in the RDP session.
+    See _window.in_rdp_context() and the --focus-guard flag.
+    """
+    if _window.in_rdp_context():
+        return "(RDP)"
     try:
         import pygetwindow as gw
 
@@ -97,11 +109,18 @@ def process_and_type(
     out_file,
     window_before: str,
     type_method: str = "unicode",
+    focus_guard: str = "on",
 ) -> str | None:
-    """Transcribes an audio chunk and types it, provided focus hasn't changed since
-    `window_before`. Returns the transcribed text (even if it was only logged instead of
-    typed), or None if there was nothing usable -- feeds the caller's hotword candidate
-    count."""
+    """Transcribes an audio chunk and types it, provided the focus-change guard allows it.
+    Returns the transcribed text (even if it was only logged instead of typed), or None if
+    there was nothing usable -- feeds the caller's hotword candidate count.
+
+    `focus_guard` "on" (default) suppresses typing when focus changed since `window_before`
+    (the safeguard against text landing in the wrong window); over RDP it relaxes on its own,
+    because active_window_title() then reports a constant label (see there). "off" disables
+    the guard entirely and always types -- the manual override for an RDP setup the automatic
+    detection doesn't catch.
+    """
     if end_frame <= start_frame:
         return None
     samples = read_frame_range(path, data_offset, start_frame, end_frame)
@@ -118,7 +137,7 @@ def process_and_type(
     out_file.write(f"{ts} [{window_now}] {text}\n")
     out_file.flush()
 
-    if window_now != window_before:
+    if focus_guard != "off" and window_now != window_before:
         c.state("focus_mismatch", expected=window_before, actual=window_now, text=text)
         c.warn(f"{ts} Focus changed ('{window_before}' -> '{window_now}') -- NOT typed, only logged: {text}")
     else:
@@ -203,6 +222,15 @@ def main() -> None:
         "only as a fallback if unicode doesn't reach a particular window.",
     )
     parser.add_argument(
+        "--focus-guard",
+        choices=["on", "off"],
+        default="on",
+        help="on (default) = don't type if the focused window changed since a chunk started "
+        "(stops text landing in the wrong window); automatically relaxes over Remote Desktop, "
+        "where window detection is unreliable. off = always type, no matter the focused window "
+        "-- the manual override for an RDP setup the automatic detection doesn't catch.",
+    )
+    parser.add_argument(
         "--stale-after",
         type=float,
         default=16.0,
@@ -280,6 +308,7 @@ def main() -> None:
                     out_file,
                     window_before,
                     args.type_method,
+                    args.focus_guard,
                 )
                 if text:
                     session_texts.append(text)
@@ -328,6 +357,7 @@ def main() -> None:
                     out_file,
                     window_before,
                     args.type_method,
+                    args.focus_guard,
                 )
                 if text:
                     session_texts.append(text)

@@ -27,6 +27,14 @@ def no_real_typing(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def not_rdp_by_default(monkeypatch):
+    """Keep the focus-guard tests deterministic: treat the test machine as not-RDP unless a
+    test overrides it, so active_window_title() takes its normal path, not the "(RDP)"
+    placeholder."""
+    monkeypatch.setattr(d._window, "in_rdp_context", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def isolated_hotwords(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "HOTWORDS_PATH", tmp_path / "hotwords.local.json")
     monkeypatch.setattr(h, "CANDIDATES_PATH", tmp_path / "hotwords_candidates.local.json")
@@ -122,6 +130,37 @@ class TestProcessAndType:
             with log_path.open("w") as f:
                 d.process_and_type(path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "OldWindow")
         assert "hello" in log_path.read_text(encoding="utf-8")
+
+    def test_focus_guard_off_types_despite_focus_change(self, tmp_path):
+        # The manual override: with the guard off, a focus change no longer suppresses typing.
+        path, offset = self._setup(tmp_path, _tone(1.0))
+        typed = []
+        with patch.object(d._keystrokes, "type_text", lambda text, *a, **k: typed.append(text)), \
+             patch.object(d, "active_window_title", lambda: "NewWindow"):
+            with open(tmp_path / "log.txt", "w") as f:
+                result = d.process_and_type(
+                    path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "OldWindow", "unicode", "off"
+                )
+        assert result == "hello"
+        assert typed == ["hello "]
+
+    def test_rdp_relaxes_the_guard_even_when_it_is_on(self, tmp_path, monkeypatch):
+        # Over RDP, active_window_title() reports a constant "(RDP)" label, so before==after
+        # and the guard passes without the user turning it off.
+        monkeypatch.setattr(d._window, "in_rdp_context", lambda: True)
+        path, offset = self._setup(tmp_path, _tone(1.0))
+        typed = []
+        with patch.object(d._keystrokes, "type_text", lambda text, *a, **k: typed.append(text)):
+            with open(tmp_path / "log.txt", "w") as f:
+                result = d.process_and_type(
+                    path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "(RDP)", "unicode", "on"
+                )
+        assert result == "hello"
+        assert typed == ["hello "]
+
+    def test_active_window_title_is_rdp_placeholder_in_rdp(self, monkeypatch):
+        monkeypatch.setattr(d._window, "in_rdp_context", lambda: True)
+        assert d.active_window_title() == "(RDP)"
 
     def test_typing_failure_is_caught_and_warned_not_raised(self, tmp_path, capsys):
         # The text is already in the log by the time typing runs, so a failed injection must

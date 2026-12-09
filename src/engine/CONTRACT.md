@@ -15,8 +15,9 @@ though nothing in this repo currently enforces it automatically.
 | `transcribe.py` | `audio` -- path to a finished WAV file | Full, accurate transcription with optional speaker diarization. |
 
 Run `<script>.py --help` for the full flag list (chunking/pause tuning, `--backend`,
-`--language`, output paths, and dictate.py's `--type-method {unicode,pyautogui}` for how
-text is injected into the focused window) -- flags are considered part of this contract too;
+`--language`, output paths, dictate.py's `--type-method {unicode,pyautogui}` for how text is
+injected into the focused window, and dictate.py's `--focus-guard {on,off}` for the
+focus-change safeguard) -- flags are considered part of this contract too;
 renaming one without updating this file and any consumer is the kind of change this document
 exists to prevent.
 

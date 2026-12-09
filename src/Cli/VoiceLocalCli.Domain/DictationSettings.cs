@@ -16,6 +16,10 @@ namespace VoiceLocalCli.Domain;
 /// <param name="Language">Whisper language code, e.g. "de".</param>
 /// <param name="StaleAfterSeconds">Seconds of no file growth before the recording is
 /// considered finished.</param>
+/// <param name="FocusGuard">"on" (default) suppresses typing when the focused window changed
+/// since a chunk started, so text can't land in the wrong window; it relaxes automatically
+/// over Remote Desktop. "off" always types -- the manual override for an RDP setup the
+/// automatic detection doesn't catch.</param>
 public sealed record DictationSettings(
     string Microphone,
     double PauseSeconds = 1.0,
@@ -23,4 +27,5 @@ public sealed record DictationSettings(
     double MaxBufferSeconds = 15.0,
     string Backend = "auto",
     string Language = "de",
-    double StaleAfterSeconds = 16.0);
+    double StaleAfterSeconds = 16.0,
+    string FocusGuard = "on");

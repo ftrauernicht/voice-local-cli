@@ -146,16 +146,16 @@ static async Task<int> RunSelectedModeAsync(OrchestratorMode mode, string engine
 
     return mode switch
     {
-        OrchestratorMode.Dictate => await RunDictateAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory).ConfigureAwait(false),
+        OrchestratorMode.Dictate => await RunDictateAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory, orchestratorSettings.DictationFocusGuard).ConfigureAwait(false),
         OrchestratorMode.Live => await RunLiveAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory).ConfigureAwait(false),
         OrchestratorMode.Call => await RunCallAsync(engineRoot, scriptsRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory).ConfigureAwait(false),
         _ => 1,
     };
 }
 
-static async Task<int> RunDictateAsync(string engineRoot, string pythonExecutable, string ffmpegExecutable, string microphone, string recordingsBaseDirectory, string? recordingsDirectoryOverride)
+static async Task<int> RunDictateAsync(string engineRoot, string pythonExecutable, string ffmpegExecutable, string microphone, string recordingsBaseDirectory, string? recordingsDirectoryOverride, string focusGuard)
 {
-    var settings = new DictationSettings(Microphone: microphone);
+    var settings = new DictationSettings(Microphone: microphone, FocusGuard: focusGuard);
     var session = new DictationSession(
         new RealProcessLauncher(),
         ffmpegExecutable,
@@ -668,12 +668,13 @@ static async Task RunSettingsMenuAsync(IUpdateChecker updateChecker, AvailableUp
     const string createShortcutsChoice = "Create desktop shortcuts";
     const string changeDevicesChoice = "Change audio devices";
     const string setFolderChoice = "Set recordings/transcripts folder";
+    const string setFocusGuardChoice = "Dictation typing over Remote Desktop (RDP)";
     const string setHfTokenChoice = "Set Hugging Face token";
     const string repairEngineChoice = "Repair engine setup";
     const string backChoice = "Back";
 
     string? updateChoice = availableUpdate is null ? null : $"Update to v{availableUpdate.Version}";
-    List<string> choices = [createShortcutsChoice, changeDevicesChoice, setFolderChoice, setHfTokenChoice];
+    List<string> choices = [createShortcutsChoice, changeDevicesChoice, setFolderChoice, setFocusGuardChoice, setHfTokenChoice];
     if (isInstalled)
     {
         // Only meaningful for an installed copy -- a dev checkout runs Setup.ps1 by hand,
@@ -704,6 +705,10 @@ static async Task RunSettingsMenuAsync(IUpdateChecker updateChecker, AvailableUp
     else if (selection == setFolderChoice)
     {
         await SetRecordingsFolderAsync(settingsStore).ConfigureAwait(false);
+    }
+    else if (selection == setFocusGuardChoice)
+    {
+        await SetFocusGuardAsync(settingsStore).ConfigureAwait(false);
     }
     else if (selection == setHfTokenChoice)
     {
@@ -768,6 +773,24 @@ static async Task SetRecordingsFolderAsync(ISettingsStore settingsStore)
     AnsiConsole.MarkupLine(newValue is null
         ? "[green]Reset to the default.[/]"
         : $"[green]Saved:[/] {newValue.EscapeMarkup()}");
+}
+
+static async Task SetFocusGuardAsync(ISettingsStore settingsStore)
+{
+    OrchestratorSettings current = await settingsStore.LoadAsync().ConfigureAwait(false);
+    AnsiConsole.MarkupLine($"[grey]Current: {current.DictationFocusGuard.EscapeMarkup()}[/]");
+    AnsiConsole.MarkupLine(
+        "[grey]\"on\" won't type into a window that stole focus after a chunk started, and relaxes "
+        + "automatically over Remote Desktop. \"off\" always types -- turn it off if dictation won't "
+        + "type inside your RDP session and the automatic detection isn't catching it.[/]");
+
+    string choice = AnsiConsole.Prompt(
+        new SelectionPrompt<string>()
+            .Title("Dictation focus guard")
+            .AddChoices("on", "off"));
+
+    await settingsStore.SaveAsync(current with { DictationFocusGuard = choice }).ConfigureAwait(false);
+    AnsiConsole.MarkupLine($"[green]Saved:[/] {choice}");
 }
 
 static async Task<AvailableUpdate?> CheckForUpdateWithTimeoutAsync(IUpdateChecker updateChecker)
