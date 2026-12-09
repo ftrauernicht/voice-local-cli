@@ -7,7 +7,9 @@ namespace VoiceLocalCli.Domain;
 /// drifts, the engine's own --help output is the source of truth.
 /// </summary>
 /// <param name="Microphone">Device name passed through to ffmpeg's dshow input.</param>
-/// <param name="PauseSeconds">Silence duration that closes off a chunk.</param>
+/// <param name="PauseSeconds">Silence duration that closes off a chunk. Higher keeps a
+/// sentence spoken with short thinking pauses in one chunk (better sentences, slightly more
+/// latency); lower is snappier but splits mid-sentence more often.</param>
 /// <param name="VadAggressiveness">0 (least aggressive at detecting silence) to 3 (most).</param>
 /// <param name="MaxBufferSeconds">Safety-net chunk length for a pause-free monologue.</param>
 /// <param name="Backend">"auto", "cpu", or "gpu".</param>
@@ -16,7 +18,7 @@ namespace VoiceLocalCli.Domain;
 /// considered finished.</param>
 public sealed record DictationSettings(
     string Microphone,
-    double PauseSeconds = 0.6,
+    double PauseSeconds = 1.0,
     int VadAggressiveness = 2,
     double MaxBufferSeconds = 15.0,
     string Backend = "auto",

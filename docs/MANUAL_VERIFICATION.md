@@ -428,3 +428,40 @@ a human.
     has an NVIDIA GPU. Two things still need a human on a real NVIDIA machine: with cuBLAS/cuDNN
     installed, that `--backend auto` actually accelerates on CUDA; and without them, that the
     warm-up now triggers the clean fallback instead of the mid-transcription crash.
+
+26. **Dictation now types text as Unicode keystrokes, not via pyautogui (`_keystrokes.py`,
+    2026-12-09), the fix for dropped umlauts and special characters.** Reported live: dictated
+    German came out with every ä/ö/ü/ß and most punctuation missing ("Sätze" -> "Stze", "für"
+    -> "fr"). The cause was never recognition -- the `*.dictate.txt` log always held the correct
+    umlauts (Whisper gets them right, the file is UTF-8) -- it was `pyautogui.write()`, which
+    maps characters through a table fixed to a US keyboard and silently drops everything not on
+    it. Replaced with `_keystrokes.type_text()`, injecting each character by its Unicode code point
+    via `SendInput`/`KEYEVENTF_UNICODE` (layout-independent, no clipboard touched). Unit tests
+    lock down the thing that made an earlier SendInput attempt inject nothing in a terminal
+    (2026-10-09): `cbSize == sizeof(INPUT)`, a keydown *and* keyup per code unit, and surrogate
+    pairs for non-BMP characters; a short/zero injection now raises and dictate.py warns instead
+    of crashing. **Not verifiable by CI:** no hosted runner has a focusable desktop to type into.
+    Needs a human on the real machine: dictate a German sentence with umlauts and punctuation
+    and confirm it arrives intact **in the actual target windows Frank uses** -- a normal editor
+    or chat box, Teams, and crucially a terminal / wmux pane, since that is exactly where the
+    2026-10-09 SendInput attempt failed. If any one window stays blank, `--type-method pyautogui`
+    is the documented fallback (umlauts lost again, but never worse than before), and that is the
+    signal to revisit (pynput is the known-good plan B).
+
+27. **Live/Dictate recognition quality was improved (2026-12-09): larger CUDA model, a German
+    orthography primer, cross-pause context, and a higher default pause threshold.** Same report
+    as item 26: punctuation sparse, sentences cut off, and a short pause mid-thought read as two
+    broken, capitalized fragments. Four changes, none catchable by CI (they need ears on real
+    audio, and no runner has an NVIDIA/Intel GPU): (a) the CUDA Live/Dictate path now loads
+    `large-v3-turbo` instead of `small` (CPU stays on `small` for speed; OpenVINO already used
+    the large model) -- so once cuBLAS/cuDNN are in (item 25), dictation gets the better model,
+    not just more speed; (b) a German `initial_prompt` primer biases casing/punctuation/umlauts;
+    (c) a short rolling tail of the transcript is carried into the next chunk's prompt so a
+    sentence split across a pause keeps its context; (d) `--pause-seconds` default raised 0.6 ->
+    1.0 so brief thinking pauses no longer cut a sentence. Needs a human: dictate a few
+    multi-sentence passages with natural pauses and confirm the text reads as flowing sentences
+    with sensible punctuation, not choppy fragments, and that the added end-of-utterance latency
+    still feels "live enough". Tuning knobs if not: lower `--pause-seconds` (snappier, choppier)
+    or raise it; watch for the model *repeating* the carried-over context (the known risk of
+    prompt-threading) -- if that appears, `CONTEXT_TAIL_CHARS` in `transcribe_live.py` is the
+    dial, 0 disables it.

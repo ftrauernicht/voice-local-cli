@@ -13,11 +13,12 @@ Uses an Intel GPU via OpenVINO automatically if available (significantly faster 
 see README.md) -- otherwise faster-whisper/CPU as before, with no change for machines
 without a matching GPU.
 
-Types via pyautogui.write(). German umlauts (ä/ö/ü/ß) get silently skipped, not typed --
-pyautogui maps characters through its own table that's fixed to a US keyboard. A
-replacement via Windows SendInput (both in Unicode mode and with real, layout-dependent
-key codes) was tested on 2026-10-09, but let no text through at all in wmux -- worse than
-losing umlauts. See README.md, "Known quirks".
+Types via _keystrokes.type_text(), which injects each character by its Unicode code point
+(SendInput/KEYEVENTF_UNICODE) and so handles German umlauts (ä/ö/ü/ß) and arbitrary
+punctuation, independent of the keyboard layout, without touching the clipboard. The old
+pyautogui.write() path dropped every non-US-keyboard character silently; it stays available
+as `--type-method pyautogui` for the rare window SendInput can't reach. See _keystrokes.py
+and docs/MANUAL_VERIFICATION.md.
 
 No longer cuts chunks after a fixed time, but at real speech pauses (webrtcvad) -- a
 shorter or longer stretch of speech gets cut appropriately, instead of bluntly every few
@@ -38,11 +39,11 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-import pyautogui
 import webrtcvad
 
 import _console as c
 import _hotwords
+import _keystrokes
 from transcribe_live import (
     SAMPLE_RATE,
     available_frames,
@@ -52,7 +53,6 @@ from transcribe_live import (
     read_frame_range_bytes,
 )
 
-pyautogui.FAILSAFE = False
 warnings.filterwarnings("ignore")
 
 VAD_FRAME_MS = 30  # webrtcvad only allows 10/20/30ms frames
@@ -96,6 +96,7 @@ def process_and_type(
     transcribe,
     out_file,
     window_before: str,
+    type_method: str = "unicode",
 ) -> str | None:
     """Transcribes an audio chunk and types it, provided focus hasn't changed since
     `window_before`. Returns the transcribed text (even if it was only logged instead of
@@ -123,7 +124,12 @@ def process_and_type(
     else:
         print(f"{ts} [{window_now}] {text}")
         c.state("typing", window=window_now)
-        pyautogui.write(text + " ", interval=0.01)
+        try:
+            _keystrokes.type_text(text + " ", type_method)
+        except Exception as exc:
+            # Typing is the last step; the text is already in the log file, so a failed
+            # injection must not take down the dictation loop -- warn and keep listening.
+            c.warn(f"{ts} Typing failed ({type_method}) -- text is in the log only: {exc}")
     sys.stdout.flush()
     return text
 
@@ -159,7 +165,14 @@ def main() -> None:
         type=Path,
         help="Path prefix of the segment files (without '_NNN.wav'), as ffmpeg's -f segment creates them",
     )
-    parser.add_argument("--pause-seconds", type=float, default=0.6, help="Silence duration that closes off a chunk")
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=1.0,
+        help="Silence duration that closes off a chunk. Higher keeps more speech in one chunk, "
+        "so a sentence spoken with short thinking pauses isn't split (better sentences, a touch "
+        "more latency); lower is snappier but cuts more often mid-sentence.",
+    )
     parser.add_argument(
         "--vad-aggressiveness",
         type=int,
@@ -180,6 +193,15 @@ def main() -> None:
         help="auto = NVIDIA GPU (CUDA) if available, else Intel GPU (OpenVINO), else CPU (default)",
     )
     parser.add_argument("--language", default="de")
+    parser.add_argument(
+        "--type-method",
+        choices=["unicode", "pyautogui"],
+        default="unicode",
+        help="How transcribed text is typed into the focused window. unicode (default) = "
+        "SendInput by Unicode code point (handles umlauts/special characters, ignores the "
+        "keyboard layout, never touches the clipboard); pyautogui = the old US-keyboard path, "
+        "only as a fallback if unicode doesn't reach a particular window.",
+    )
     parser.add_argument(
         "--stale-after",
         type=float,
@@ -250,7 +272,14 @@ def main() -> None:
                 # needed since nothing more will ever be appended.
                 total_frames = available_frames(current, data_offset)
                 text = process_and_type(
-                    current, data_offset, processed_frames, total_frames, transcribe, out_file, window_before
+                    current,
+                    data_offset,
+                    processed_frames,
+                    total_frames,
+                    transcribe,
+                    out_file,
+                    window_before,
+                    args.type_method,
                 )
                 if text:
                     session_texts.append(text)
@@ -291,7 +320,14 @@ def main() -> None:
 
             if pause_hit or overflow:
                 text = process_and_type(
-                    current, data_offset, processed_frames, scanned_frames, transcribe, out_file, window_before
+                    current,
+                    data_offset,
+                    processed_frames,
+                    scanned_frames,
+                    transcribe,
+                    out_file,
+                    window_before,
+                    args.type_method,
                 )
                 if text:
                     session_texts.append(text)
