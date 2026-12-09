@@ -465,3 +465,26 @@ a human.
     or raise it; watch for the model *repeating* the carried-over context (the known risk of
     prompt-threading) -- if that appears, `CONTEXT_TAIL_CHARS` in `transcribe_live.py` is the
     dial, 0 disables it.
+
+28. **Dictation over Remote Desktop: hang fix and a focus-guard override (`_window.py`,
+    `--focus-guard`, 2026-12-09).** Reported live: dictating while working over RDP (from one
+    machine into another) would freeze the window detection and then stop working on the host
+    until a restart. Both symptoms come from the Windows session/desktop model, not a logic bug:
+    the title lookup (`GetWindowText`) is synchronous and stalls on an unresponsive foreground
+    during an RDP connect/disconnect, and a disconnected RDP session has no input desktop, so
+    `SendInput` and `GetForegroundWindow` have no target. Mitigations shipped: `active_window_title()`
+    now detects an RDP context (`_window.in_rdp_context()` -- either the engine's own session is
+    remote via `SM_REMOTESESSION`, or the focused window is the mstsc client) and returns a
+    constant `"(RDP)"` placeholder *without* the blocking title query, which both removes the
+    stall and lets the focus guard pass (before == after). A new `--focus-guard {on,off}` flag
+    (Domain `DictationSettings.FocusGuard`, persisted as `OrchestratorSettings.DictationFocusGuard`,
+    Settings menu entry "Dictation typing over Remote Desktop (RDP)") is the manual override:
+    `off` always types, for an RDP setup the auto-detection doesn't recognize. Covered by engine
+    tests (RDP detection by both signals; the `"(RDP)"` placeholder; guard off types through a
+    focus change; guard on relaxes under RDP) and a .NET test (the flag reaches dictate.py's args).
+    **Not verifiable by CI** (no RDP session, no focusable desktop) and a hard OS limit remains
+    no software can lift: typing into a *disconnected* (not just connected) RDP session is
+    impossible. Needs a human: dictate inside a connected RDP session, both with the tool running
+    *inside* the remote session and with it running locally while typing into the mstsc window,
+    and confirm it neither hangs nor silently drops to log-only; then flip the Settings toggle to
+    "off" and confirm it still types when the automatic detection is bypassed.
