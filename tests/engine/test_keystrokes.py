@@ -87,6 +87,29 @@ class TestTypeTextUnicode:
             t.type_text("hi")
 
 
+class TestPacedTypingOverRdp:
+    def test_sends_one_call_per_character_with_a_sleep_between(self, fake_sendinput, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(t.time, "sleep", lambda s: sleeps.append(s))
+
+        t.type_text("aä", per_key_delay=0.01)
+
+        # One SendInput call per character (keydown+keyup each), not a single batch, so the
+        # RDP channel isn't flooded.
+        assert [count for count, _array, _cbsize in fake_sendinput.calls] == [2, 2]
+        assert sleeps == [0.01, 0.01]
+
+    def test_zero_delay_keeps_the_single_batch(self, fake_sendinput, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr(t.time, "sleep", lambda s: sleeps.append(s))
+
+        t.type_text("aä", per_key_delay=0.0)
+
+        assert len(fake_sendinput.calls) == 1
+        assert fake_sendinput.calls[0][0] == 4
+        assert sleeps == []
+
+
 class TestTypeTextPyautoguiFallback:
     def test_delegates_to_pyautogui_write_and_disables_failsafe(self, monkeypatch, fake_sendinput):
         calls = []

@@ -146,16 +146,16 @@ static async Task<int> RunSelectedModeAsync(OrchestratorMode mode, string engine
 
     return mode switch
     {
-        OrchestratorMode.Dictate => await RunDictateAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory, orchestratorSettings.DictationFocusGuard).ConfigureAwait(false),
+        OrchestratorMode.Dictate => await RunDictateAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory, orchestratorSettings.DictationFocusGuard, orchestratorSettings.DictationRdpTypeDelaySeconds).ConfigureAwait(false),
         OrchestratorMode.Live => await RunLiveAsync(engineRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory).ConfigureAwait(false),
         OrchestratorMode.Call => await RunCallAsync(engineRoot, scriptsRoot, pythonExecutable, ffmpegExecutable, device, recordingsBaseDirectory, orchestratorSettings.RecordingsDirectory).ConfigureAwait(false),
         _ => 1,
     };
 }
 
-static async Task<int> RunDictateAsync(string engineRoot, string pythonExecutable, string ffmpegExecutable, string microphone, string recordingsBaseDirectory, string? recordingsDirectoryOverride, string focusGuard)
+static async Task<int> RunDictateAsync(string engineRoot, string pythonExecutable, string ffmpegExecutable, string microphone, string recordingsBaseDirectory, string? recordingsDirectoryOverride, string focusGuard, double rdpTypeDelaySeconds)
 {
-    var settings = new DictationSettings(Microphone: microphone, FocusGuard: focusGuard);
+    var settings = new DictationSettings(Microphone: microphone, FocusGuard: focusGuard, RdpTypeDelaySeconds: rdpTypeDelaySeconds);
     var session = new DictationSession(
         new RealProcessLauncher(),
         ffmpegExecutable,
@@ -668,13 +668,14 @@ static async Task RunSettingsMenuAsync(IUpdateChecker updateChecker, AvailableUp
     const string createShortcutsChoice = "Create desktop shortcuts";
     const string changeDevicesChoice = "Change audio devices";
     const string setFolderChoice = "Set recordings/transcripts folder";
-    const string setFocusGuardChoice = "Dictation typing over Remote Desktop (RDP)";
+    const string setFocusGuardChoice = "Dictation focus guard (RDP)";
+    const string setRdpDelayChoice = "Dictation typing speed over RDP";
     const string setHfTokenChoice = "Set Hugging Face token";
     const string repairEngineChoice = "Repair engine setup";
     const string backChoice = "Back";
 
     string? updateChoice = availableUpdate is null ? null : $"Update to v{availableUpdate.Version}";
-    List<string> choices = [createShortcutsChoice, changeDevicesChoice, setFolderChoice, setFocusGuardChoice, setHfTokenChoice];
+    List<string> choices = [createShortcutsChoice, changeDevicesChoice, setFolderChoice, setFocusGuardChoice, setRdpDelayChoice, setHfTokenChoice];
     if (isInstalled)
     {
         // Only meaningful for an installed copy -- a dev checkout runs Setup.ps1 by hand,
@@ -709,6 +710,10 @@ static async Task RunSettingsMenuAsync(IUpdateChecker updateChecker, AvailableUp
     else if (selection == setFocusGuardChoice)
     {
         await SetFocusGuardAsync(settingsStore).ConfigureAwait(false);
+    }
+    else if (selection == setRdpDelayChoice)
+    {
+        await SetRdpTypeDelayAsync(settingsStore).ConfigureAwait(false);
     }
     else if (selection == setHfTokenChoice)
     {
@@ -790,6 +795,28 @@ static async Task SetFocusGuardAsync(ISettingsStore settingsStore)
             .AddChoices("on", "off"));
 
     await settingsStore.SaveAsync(current with { DictationFocusGuard = choice }).ConfigureAwait(false);
+    AnsiConsole.MarkupLine($"[green]Saved:[/] {choice}");
+}
+
+static async Task SetRdpTypeDelayAsync(ISettingsStore settingsStore)
+{
+    OrchestratorSettings current = await settingsStore.LoadAsync().ConfigureAwait(false);
+    int currentMs = (int)Math.Round(current.DictationRdpTypeDelaySeconds * 1000);
+    AnsiConsole.MarkupLine($"[grey]Current: {currentMs} ms per character[/]");
+    AnsiConsole.MarkupLine(
+        "[grey]Only applies when typing over Remote Desktop. A higher delay is more reliable on a "
+        + "slow connection -- fewer dropped or duplicated characters -- but types out slower. It has "
+        + "no effect on local typing.[/]");
+
+    string[] labels = ["Fast (10 ms, default)", "Medium (20 ms)", "Slow (30 ms)", "Off (0 ms) -- only if typing locally"];
+    double[] values = [0.01, 0.02, 0.03, 0.0];
+    string choice = AnsiConsole.Prompt(
+        new SelectionPrompt<string>()
+            .Title("Dictation typing speed over RDP")
+            .AddChoices(labels));
+
+    double seconds = values[Array.IndexOf(labels, choice)];
+    await settingsStore.SaveAsync(current with { DictationRdpTypeDelaySeconds = seconds }).ConfigureAwait(false);
     AnsiConsole.MarkupLine($"[green]Saved:[/] {choice}");
 }
 

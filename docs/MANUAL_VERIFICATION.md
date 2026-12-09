@@ -488,3 +488,23 @@ a human.
     *inside* the remote session and with it running locally while typing into the mstsc window,
     and confirm it neither hangs nor silently drops to log-only; then flip the Settings toggle to
     "off" and confirm it still types when the automatic detection is bypassed.
+
+29. **Keystrokes are paced over RDP so the burst isn't dropped/reordered (`_keystrokes.py`
+    per-key delay, `--rdp-type-delay`, 2026-12-09).** Follows item 28's real-RDP test: with the
+    engine on the local PC typing *through* mstsc, recognition was clean (the log) but the typed
+    text was corrupted -- lost word-starts ("icht" for "nicht", "Wit" for "Wie"), fragments, and
+    duplicated phrases. Cause: `_type_with_sendinput` injected the whole chunk as one zero-delay
+    SendInput batch, which is atomic locally but gets dropped and reordered as mstsc forwards each
+    KEYEVENTF_UNICODE event over the RDP channel. Fix: when the window label is "(RDP)", type one
+    character's events per call with a short sleep between (`--rdp-type-delay`, default 10 ms;
+    Domain `DictationSettings.RdpTypeDelaySeconds`, persisted as
+    `OrchestratorSettings.DictationRdpTypeDelaySeconds`, Settings menu "Dictation typing speed over
+    RDP" with 0/10/20/30 ms presets). Local typing keeps the fast single-batch path. Covered by
+    engine tests (paced = one SendInput call per character with a sleep; zero delay = one batch;
+    the delay is passed only for an "(RDP)" window) and a .NET test (invariant decimal point, so a
+    German locale can't emit "0,02"). **Not verifiable by CI.** Needs a human on a real RDP link:
+    dictate a few multi-sentence passages into the RDP session and confirm the typed text now
+    matches the log without lost or duplicated characters; if the connection is slow and characters
+    still drop, raise the Settings speed to 20 or 30 ms (or `--rdp-type-delay` higher) and re-check.
+    Note this only helps the type-*through*-mstsc setup; running the engine inside the session
+    (item 28) types locally and doesn't need pacing at all.

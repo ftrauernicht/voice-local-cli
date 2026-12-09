@@ -30,6 +30,7 @@ public sealed class DictateEngineArgumentsTests
                 "--backend", "auto",
                 "--language", "de",
                 "--focus-guard", "on",
+                "--rdp-type-delay", "0.01",
                 "--out", @"C:\recordings\dictate_1.dictate.txt",
             ],
             args);
@@ -46,6 +47,20 @@ public sealed class DictateEngineArgumentsTests
         int flagIndex = args.ToList().IndexOf("--focus-guard");
         Assert.True(flagIndex >= 0);
         Assert.Equal("off", args[flagIndex + 1]);
+    }
+
+    [Fact]
+    public void FormatsTheRdpTypeDelayWithAnInvariantDecimalPoint()
+    {
+        var settings = new DictationSettings(Microphone: "Mic", RdpTypeDelaySeconds: 0.02);
+
+        IReadOnlyList<string> args = DictateEngineArguments.For(@"C:\engine\dictate.py", @"C:\recordings\dictate_1", settings, @"C:\recordings\log.txt");
+
+        // A dot, never a comma -- a German locale would otherwise emit "0,02", which Python's
+        // float() rejects.
+        int flagIndex = args.ToList().IndexOf("--rdp-type-delay");
+        Assert.True(flagIndex >= 0);
+        Assert.Equal("0.02", args[flagIndex + 1]);
     }
 
     [Fact]
