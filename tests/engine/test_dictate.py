@@ -20,9 +20,10 @@ import _hotwords as h
 
 @pytest.fixture(autouse=True)
 def no_real_typing(monkeypatch):
-    """Safety net for the whole module: pyautogui.write must never run for real,
-    regardless of which test forgets to patch it explicitly."""
-    monkeypatch.setattr(d.pyautogui, "write", lambda *a, **k: None)
+    """Safety net for the whole module: typing must never run for real, regardless of which
+    test forgets to patch it explicitly. _keystrokes.type_text is the single choke point both
+    the SendInput (default) and the pyautogui fallback path go through."""
+    monkeypatch.setattr(d._keystrokes, "type_text", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)
@@ -97,7 +98,7 @@ class TestProcessAndType:
     def test_types_and_returns_text_when_focus_unchanged(self, tmp_path):
         path, offset = self._setup(tmp_path, _tone(1.0))
         typed = []
-        with patch.object(d.pyautogui, "write", lambda text, **k: typed.append(text)), \
+        with patch.object(d._keystrokes, "type_text", lambda text, *a, **k: typed.append(text)), \
              patch.object(d, "active_window_title", lambda: "SameWindow"):
             with open(tmp_path / "log.txt", "w") as f:
                 result = d.process_and_type(path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "SameWindow")
@@ -107,7 +108,7 @@ class TestProcessAndType:
     def test_logs_but_does_not_type_on_focus_change(self, tmp_path):
         path, offset = self._setup(tmp_path, _tone(1.0))
         typed = []
-        with patch.object(d.pyautogui, "write", lambda text, **k: typed.append(text)), \
+        with patch.object(d._keystrokes, "type_text", lambda text, *a, **k: typed.append(text)), \
              patch.object(d, "active_window_title", lambda: "NewWindow"):
             with open(tmp_path / "log.txt", "w") as f:
                 result = d.process_and_type(path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "OldWindow")
@@ -121,6 +122,21 @@ class TestProcessAndType:
             with log_path.open("w") as f:
                 d.process_and_type(path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "OldWindow")
         assert "hello" in log_path.read_text(encoding="utf-8")
+
+    def test_typing_failure_is_caught_and_warned_not_raised(self, tmp_path, capsys):
+        # The text is already in the log by the time typing runs, so a failed injection must
+        # warn and keep the loop alive, never propagate and kill the dictation session.
+        path, offset = self._setup(tmp_path, _tone(1.0))
+
+        def boom(*a, **k):
+            raise OSError("SendInput injected 0 of 12 events")
+
+        with patch.object(d._keystrokes, "type_text", boom), \
+             patch.object(d, "active_window_title", lambda: "Win"):
+            with open(tmp_path / "log.txt", "w") as f:
+                result = d.process_and_type(path, offset, 0, d.SAMPLE_RATE, lambda s: "hello", f, "Win")
+        assert result == "hello"
+        assert "Typing failed" in capsys.readouterr().err
 
     def test_emits_transcribing_state(self, tmp_path, capsys):
         path, offset = self._setup(tmp_path, _tone(1.0))

@@ -73,4 +73,6 @@ py-modules = [
     "_hotwords",
     "_openvino_backend",
     "_align_backend",
+    "_cuda_backend",
+    "_keystrokes",
 ]
