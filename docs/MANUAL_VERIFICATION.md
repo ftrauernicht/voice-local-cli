@@ -412,3 +412,99 @@ a human.
     hand; the stable-location move still needs a human on a real GPU run after updating to the
     fixed build -- confirm Live/Call loads the GPU pipeline and reaches "recording", and that a
     later app update no longer triggers a re-download.
+
+25. **CUDA transcription crashed mid-run with "Library cublas64_12.dll is not found or cannot
+    be loaded" on a real NVIDIA machine (2026-12-02), the first ever to exercise the CUDA path
+    (item 20's open prerequisite).** An NVIDIA GPU with a driver is enough for
+    `_cuda_backend.try_load_model` to *construct* the faster-whisper model, so detection passed
+    -- but the cuBLAS/cuDNN CUDA-12 runtime libraries weren't installed, and that only surfaces
+    when a matmul actually runs, i.e. during the first real transcription. The CUDA path had no
+    fallback (unlike the OpenVINO path), so the session crashed instead of degrading. Fixed by
+    running a one-second warm-up inference inside `try_load_model` (no `vad_filter`, so the
+    encoder actually executes): a missing/mismatched cuBLAS or cuDNN now fails during the
+    availability check, which returns None and lets `auto` fall back to OpenVINO/CPU cleanly.
+    Covered by engine tests (warm-up is invoked and consumed on success; a warm-up that raises
+    returns None and warns -- the regression case). **Not verifiable by CI:** no hosted runner
+    has an NVIDIA GPU. Two things still need a human on a real NVIDIA machine: with cuBLAS/cuDNN
+    installed, that `--backend auto` actually accelerates on CUDA; and without them, that the
+    warm-up now triggers the clean fallback instead of the mid-transcription crash.
+
+26. **Dictation now types text as Unicode keystrokes, not via pyautogui (`_keystrokes.py`,
+    2026-12-09), the fix for dropped umlauts and special characters.** Reported live: dictated
+    German came out with every ä/ö/ü/ß and most punctuation missing ("Sätze" -> "Stze", "für"
+    -> "fr"). The cause was never recognition -- the `*.dictate.txt` log always held the correct
+    umlauts (Whisper gets them right, the file is UTF-8) -- it was `pyautogui.write()`, which
+    maps characters through a table fixed to a US keyboard and silently drops everything not on
+    it. Replaced with `_keystrokes.type_text()`, injecting each character by its Unicode code point
+    via `SendInput`/`KEYEVENTF_UNICODE` (layout-independent, no clipboard touched). Unit tests
+    lock down the thing that made an earlier SendInput attempt inject nothing in a terminal
+    (2026-10-09): `cbSize == sizeof(INPUT)`, a keydown *and* keyup per code unit, and surrogate
+    pairs for non-BMP characters; a short/zero injection now raises and dictate.py warns instead
+    of crashing. **Not verifiable by CI:** no hosted runner has a focusable desktop to type into.
+    Needs a human on the real machine: dictate a German sentence with umlauts and punctuation
+    and confirm it arrives intact **in the actual target windows Frank uses** -- a normal editor
+    or chat box, Teams, and crucially a terminal / wmux pane, since that is exactly where the
+    2026-10-09 SendInput attempt failed. If any one window stays blank, `--type-method pyautogui`
+    is the documented fallback (umlauts lost again, but never worse than before), and that is the
+    signal to revisit (pynput is the known-good plan B).
+
+27. **Live/Dictate recognition quality was improved (2026-12-09): larger CUDA model, a German
+    orthography primer, cross-pause context, and a higher default pause threshold.** Same report
+    as item 26: punctuation sparse, sentences cut off, and a short pause mid-thought read as two
+    broken, capitalized fragments. Four changes, none catchable by CI (they need ears on real
+    audio, and no runner has an NVIDIA/Intel GPU): (a) the CUDA Live/Dictate path now loads
+    `large-v3-turbo` instead of `small` (CPU stays on `small` for speed; OpenVINO already used
+    the large model) -- so once cuBLAS/cuDNN are in (item 25), dictation gets the better model,
+    not just more speed; (b) a German `initial_prompt` primer biases casing/punctuation/umlauts;
+    (c) a short rolling tail of the transcript is carried into the next chunk's prompt so a
+    sentence split across a pause keeps its context; (d) `--pause-seconds` default raised 0.6 ->
+    1.0 so brief thinking pauses no longer cut a sentence. Needs a human: dictate a few
+    multi-sentence passages with natural pauses and confirm the text reads as flowing sentences
+    with sensible punctuation, not choppy fragments, and that the added end-of-utterance latency
+    still feels "live enough". Tuning knobs if not: lower `--pause-seconds` (snappier, choppier)
+    or raise it; watch for the model *repeating* the carried-over context (the known risk of
+    prompt-threading) -- if that appears, `CONTEXT_TAIL_CHARS` in `transcribe_live.py` is the
+    dial, 0 disables it.
+
+28. **Dictation over Remote Desktop: hang fix and a focus-guard override (`_window.py`,
+    `--focus-guard`, 2026-12-09).** Reported live: dictating while working over RDP (from one
+    machine into another) would freeze the window detection and then stop working on the host
+    until a restart. Both symptoms come from the Windows session/desktop model, not a logic bug:
+    the title lookup (`GetWindowText`) is synchronous and stalls on an unresponsive foreground
+    during an RDP connect/disconnect, and a disconnected RDP session has no input desktop, so
+    `SendInput` and `GetForegroundWindow` have no target. Mitigations shipped: `active_window_title()`
+    now detects an RDP context (`_window.in_rdp_context()` -- either the engine's own session is
+    remote via `SM_REMOTESESSION`, or the focused window is the mstsc client) and returns a
+    constant `"(RDP)"` placeholder *without* the blocking title query, which both removes the
+    stall and lets the focus guard pass (before == after). A new `--focus-guard {on,off}` flag
+    (Domain `DictationSettings.FocusGuard`, persisted as `OrchestratorSettings.DictationFocusGuard`,
+    Settings menu entry "Dictation typing over Remote Desktop (RDP)") is the manual override:
+    `off` always types, for an RDP setup the auto-detection doesn't recognize. Covered by engine
+    tests (RDP detection by both signals; the `"(RDP)"` placeholder; guard off types through a
+    focus change; guard on relaxes under RDP) and a .NET test (the flag reaches dictate.py's args).
+    **Not verifiable by CI** (no RDP session, no focusable desktop) and a hard OS limit remains
+    no software can lift: typing into a *disconnected* (not just connected) RDP session is
+    impossible. Needs a human: dictate inside a connected RDP session, both with the tool running
+    *inside* the remote session and with it running locally while typing into the mstsc window,
+    and confirm it neither hangs nor silently drops to log-only; then flip the Settings toggle to
+    "off" and confirm it still types when the automatic detection is bypassed.
+
+29. **Keystrokes are paced over RDP so the burst isn't dropped/reordered (`_keystrokes.py`
+    per-key delay, `--rdp-type-delay`, 2026-12-09).** Follows item 28's real-RDP test: with the
+    engine on the local PC typing *through* mstsc, recognition was clean (the log) but the typed
+    text was corrupted -- lost word-starts ("icht" for "nicht", "Wit" for "Wie"), fragments, and
+    duplicated phrases. Cause: `_type_with_sendinput` injected the whole chunk as one zero-delay
+    SendInput batch, which is atomic locally but gets dropped and reordered as mstsc forwards each
+    KEYEVENTF_UNICODE event over the RDP channel. Fix: when the window label is "(RDP)", type one
+    character's events per call with a short sleep between (`--rdp-type-delay`, default 10 ms;
+    Domain `DictationSettings.RdpTypeDelaySeconds`, persisted as
+    `OrchestratorSettings.DictationRdpTypeDelaySeconds`, Settings menu "Dictation typing speed over
+    RDP" with 0/10/20/30 ms presets). Local typing keeps the fast single-batch path. Covered by
+    engine tests (paced = one SendInput call per character with a sleep; zero delay = one batch;
+    the delay is passed only for an "(RDP)" window) and a .NET test (invariant decimal point, so a
+    German locale can't emit "0,02"). **Not verifiable by CI.** Needs a human on a real RDP link:
+    dictate a few multi-sentence passages into the RDP session and confirm the typed text now
+    matches the log without lost or duplicated characters; if the connection is slow and characters
+    still drop, raise the Settings speed to 20 or 30 ms (or `--rdp-type-delay` higher) and re-check.
+    Note this only helps the type-*through*-mstsc setup; running the engine inside the session
+    (item 28) types locally and doesn't need pacing at all.

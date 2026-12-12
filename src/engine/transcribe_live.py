@@ -31,6 +31,33 @@ BYTES_PER_SAMPLE = 2  # 16-bit mono, as recorded by the capture process
 TRAILING_MARGIN_SECONDS = 1.0  # safety margin at the recording edge, in case a word there
 # hasn't finished being spoken yet
 
+# Live/Dictate model sizes. CPU stays on `small` for speed -- `large-v3-turbo` on CPU is too
+# slow for a live stream. On an NVIDIA GPU (CUDA) there's no such constraint, so it runs the
+# same large model Call mode uses, which recognizes words, casing and punctuation noticeably
+# better. (The Intel/OpenVINO path already uses large-v3-turbo -- see load_backend.)
+CPU_MODEL = "small"
+CUDA_MODEL = "large-v3-turbo"
+
+# A short context primer passed to faster-whisper as `initial_prompt`. Whisper treats
+# initial_prompt as preceding transcript text, so phrasing it as natural, correctly
+# punctuated text with umlauts biases the output toward the same style -- it measurably
+# improves punctuation and casing, especially on the smaller CPU model. Language-keyed:
+# nothing is forced on a language we don't have a primer for. This does NOT fix the old
+# umlaut loss (that was the typing path, see _keystrokes.py); it improves recognition itself.
+PROMPT_PRIMERS = {
+    "de": (
+        "Es folgt eine wörtliche Mitschrift auf Deutsch, mit vollständiger Zeichensetzung, "
+        "korrekter Groß- und Kleinschreibung und den Umlauten ä, ö, ü und ß."
+    ),
+    "en": ("The following is a verbatim transcript in English, with full punctuation and correct capitalization."),
+}
+
+# How much of the running transcript to carry into the next chunk's initial_prompt, so a
+# sentence split across a speech pause keeps its context instead of each chunk being
+# transcribed cold (which is what makes pauses read as broken, capitalized fragments). Kept
+# short on purpose: a long carried-over prompt raises the risk of the model repeating it.
+CONTEXT_TAIL_CHARS = 160
+
 
 def find_data_offset(path: Path) -> int:
     """Position where the actual samples start in the WAV file.
@@ -74,12 +101,10 @@ def load_backend(requested: str, language: str, hotwords: str = ""):
     see _cuda_backend.py's module doc for why CUDA's availability can only be confirmed by
     actually attempting to load a model, unlike OpenVINO's cheap up-front check.
     """
-    model_name = "small"
-
     if requested in ("auto", "gpu", "cuda"):
-        cuda_model = cu.try_load_model(model_name)
+        cuda_model = cu.try_load_model(CUDA_MODEL)
         if cuda_model is not None:
-            c.ok("GPU model ready (CUDA).")
+            c.ok(f"GPU model ready (CUDA, {CUDA_MODEL}).")
             return _build_transcribe(cuda_model, language, hotwords)
         if requested == "cuda":
             c.warn("CUDA backend requested but not available -- falling back to CPU.")
@@ -100,22 +125,38 @@ def load_backend(requested: str, language: str, hotwords: str = ""):
             # module's docstring promises exactly that automatic, unobtrusive fallback).
             c.warn(f"GPU pipeline failed to load, falling back to CPU: {exc}")
 
-    c.info(f"Loading CPU model ({model_name}) ...")
+    c.info(f"Loading CPU model ({CPU_MODEL}) ...")
     from faster_whisper import WhisperModel
 
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    model = WhisperModel(CPU_MODEL, device="cpu", compute_type="int8")
     c.ok("CPU model ready.")
     return _build_transcribe(model, language, hotwords)
 
 
 def _build_transcribe(model, language: str, hotwords: str):
     """Shared by the CPU and CUDA paths -- both load a faster_whisper.WhisperModel and call
-    it the same way, only `device`/`compute_type` differ at load time."""
+    it the same way, only `device`/`compute_type` differ at load time.
+
+    Passes a language primer plus a short rolling tail of the transcript so far as
+    `initial_prompt` (for better punctuation/casing and continuity across pauses), while
+    still passing `hotwords` separately -- faster-whisper merges both into the decoder prompt,
+    they don't exclude each other (only `prefix` would). See PROMPT_PRIMERS / CONTEXT_TAIL_CHARS.
+    """
+    primer = PROMPT_PRIMERS.get(language, "")
+    context = {"tail": ""}  # running transcript tail, carried across chunks for continuity
 
     def transcribe_fn(samples):
-        kwargs = {"hotwords": hotwords} if hotwords else {}
+        initial_prompt = f"{primer} {context['tail']}".strip()
+        kwargs = {}
+        if hotwords:
+            kwargs["hotwords"] = hotwords
+        if initial_prompt:
+            kwargs["initial_prompt"] = initial_prompt
         segments, _info = model.transcribe(samples, language=language, vad_filter=True, **kwargs)
-        return " ".join(s.text.strip() for s in segments).strip()
+        text = " ".join(s.text.strip() for s in segments).strip()
+        if text:
+            context["tail"] = f"{context['tail']} {text}".strip()[-CONTEXT_TAIL_CHARS:]
+        return text
 
     return transcribe_fn
 

@@ -13,11 +13,12 @@ Uses an Intel GPU via OpenVINO automatically if available (significantly faster 
 see README.md) -- otherwise faster-whisper/CPU as before, with no change for machines
 without a matching GPU.
 
-Types via pyautogui.write(). German umlauts (ä/ö/ü/ß) get silently skipped, not typed --
-pyautogui maps characters through its own table that's fixed to a US keyboard. A
-replacement via Windows SendInput (both in Unicode mode and with real, layout-dependent
-key codes) was tested on 2026-10-09, but let no text through at all in wmux -- worse than
-losing umlauts. See README.md, "Known quirks".
+Types via _keystrokes.type_text(), which injects each character by its Unicode code point
+(SendInput/KEYEVENTF_UNICODE) and so handles German umlauts (ä/ö/ü/ß) and arbitrary
+punctuation, independent of the keyboard layout, without touching the clipboard. The old
+pyautogui.write() path dropped every non-US-keyboard character silently; it stays available
+as `--type-method pyautogui` for the rare window SendInput can't reach. See _keystrokes.py
+and docs/MANUAL_VERIFICATION.md.
 
 No longer cuts chunks after a fixed time, but at real speech pauses (webrtcvad) -- a
 shorter or longer stretch of speech gets cut appropriately, instead of bluntly every few
@@ -38,11 +39,12 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-import pyautogui
 import webrtcvad
 
 import _console as c
 import _hotwords
+import _keystrokes
+import _window
 from transcribe_live import (
     SAMPLE_RATE,
     available_frames,
@@ -52,16 +54,27 @@ from transcribe_live import (
     read_frame_range_bytes,
 )
 
-pyautogui.FAILSAFE = False
 warnings.filterwarnings("ignore")
 
 VAD_FRAME_MS = 30  # webrtcvad only allows 10/20/30ms frames
 VAD_FRAME_SAMPLES = SAMPLE_RATE * VAD_FRAME_MS // 1000  # 480
 VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * 2  # 16-bit mono
 POLL_SECONDS = 0.2  # how often newly available frames are checked
+RDP_LABEL = "(RDP)"  # active_window_title()'s placeholder over Remote Desktop
 
 
 def active_window_title() -> str:
+    """Title of the focused window, for the focus-change guard and the log line.
+
+    Over Remote Desktop this returns a fixed "(RDP)" placeholder *without* querying the
+    window, for two reasons at once: the normal query (GetWindowText) is synchronous and
+    stalls while an RDP session connects/disconnects, and a varying/empty result would make
+    the guard wrongly suppress typing. A constant label means both the before and after
+    reading are equal, so the guard passes and dictation keeps working in the RDP session.
+    See _window.in_rdp_context() and the --focus-guard flag.
+    """
+    if _window.in_rdp_context():
+        return RDP_LABEL
     try:
         import pygetwindow as gw
 
@@ -96,11 +109,24 @@ def process_and_type(
     transcribe,
     out_file,
     window_before: str,
+    type_method: str = "unicode",
+    focus_guard: str = "on",
+    rdp_type_delay: float = 0.01,
 ) -> str | None:
-    """Transcribes an audio chunk and types it, provided focus hasn't changed since
-    `window_before`. Returns the transcribed text (even if it was only logged instead of
-    typed), or None if there was nothing usable -- feeds the caller's hotword candidate
-    count."""
+    """Transcribes an audio chunk and types it, provided the focus-change guard allows it.
+    Returns the transcribed text (even if it was only logged instead of typed), or None if
+    there was nothing usable -- feeds the caller's hotword candidate count.
+
+    `focus_guard` "on" (default) suppresses typing when focus changed since `window_before`
+    (the safeguard against text landing in the wrong window); over RDP it relaxes on its own,
+    because active_window_title() then reports a constant label (see there). "off" disables
+    the guard entirely and always types -- the manual override for an RDP setup the automatic
+    detection doesn't catch.
+
+    `rdp_type_delay` is the per-character pause used only when typing over RDP (window label
+    "(RDP)"), to stop the keystroke burst being dropped/reordered through mstsc; locally the
+    fast single-batch injection is used regardless.
+    """
     if end_frame <= start_frame:
         return None
     samples = read_frame_range(path, data_offset, start_frame, end_frame)
@@ -117,13 +143,21 @@ def process_and_type(
     out_file.write(f"{ts} [{window_now}] {text}\n")
     out_file.flush()
 
-    if window_now != window_before:
+    if focus_guard != "off" and window_now != window_before:
         c.state("focus_mismatch", expected=window_before, actual=window_now, text=text)
         c.warn(f"{ts} Focus changed ('{window_before}' -> '{window_now}') -- NOT typed, only logged: {text}")
     else:
         print(f"{ts} [{window_now}] {text}")
         c.state("typing", window=window_now)
-        pyautogui.write(text + " ", interval=0.01)
+        # Pace the keystrokes over RDP, where a zero-delay burst gets dropped/reordered on the
+        # way through mstsc; locally (any other window) keep the fast single-batch injection.
+        per_key_delay = rdp_type_delay if window_now == RDP_LABEL else 0.0
+        try:
+            _keystrokes.type_text(text + " ", type_method, per_key_delay)
+        except Exception as exc:
+            # Typing is the last step; the text is already in the log file, so a failed
+            # injection must not take down the dictation loop -- warn and keep listening.
+            c.warn(f"{ts} Typing failed ({type_method}) -- text is in the log only: {exc}")
     sys.stdout.flush()
     return text
 
@@ -159,7 +193,14 @@ def main() -> None:
         type=Path,
         help="Path prefix of the segment files (without '_NNN.wav'), as ffmpeg's -f segment creates them",
     )
-    parser.add_argument("--pause-seconds", type=float, default=0.6, help="Silence duration that closes off a chunk")
+    parser.add_argument(
+        "--pause-seconds",
+        type=float,
+        default=1.0,
+        help="Silence duration that closes off a chunk. Higher keeps more speech in one chunk, "
+        "so a sentence spoken with short thinking pauses isn't split (better sentences, a touch "
+        "more latency); lower is snappier but cuts more often mid-sentence.",
+    )
     parser.add_argument(
         "--vad-aggressiveness",
         type=int,
@@ -180,6 +221,33 @@ def main() -> None:
         help="auto = NVIDIA GPU (CUDA) if available, else Intel GPU (OpenVINO), else CPU (default)",
     )
     parser.add_argument("--language", default="de")
+    parser.add_argument(
+        "--type-method",
+        choices=["unicode", "pyautogui"],
+        default="unicode",
+        help="How transcribed text is typed into the focused window. unicode (default) = "
+        "SendInput by Unicode code point (handles umlauts/special characters, ignores the "
+        "keyboard layout, never touches the clipboard); pyautogui = the old US-keyboard path, "
+        "only as a fallback if unicode doesn't reach a particular window.",
+    )
+    parser.add_argument(
+        "--focus-guard",
+        choices=["on", "off"],
+        default="on",
+        help="on (default) = don't type if the focused window changed since a chunk started "
+        "(stops text landing in the wrong window); automatically relaxes over Remote Desktop, "
+        "where window detection is unreliable. off = always type, no matter the focused window "
+        "-- the manual override for an RDP setup the automatic detection doesn't catch.",
+    )
+    parser.add_argument(
+        "--rdp-type-delay",
+        type=float,
+        default=0.01,
+        help="Per-character pause (seconds) when typing over Remote Desktop, so the keystroke "
+        "burst isn't dropped or reordered on its way through the RDP client. Only applies in an "
+        "RDP context; local typing is unaffected. Raise it (e.g. 0.02-0.03) if characters still "
+        "get lost on a slow connection, lower it for snappier typing.",
+    )
     parser.add_argument(
         "--stale-after",
         type=float,
@@ -250,7 +318,16 @@ def main() -> None:
                 # needed since nothing more will ever be appended.
                 total_frames = available_frames(current, data_offset)
                 text = process_and_type(
-                    current, data_offset, processed_frames, total_frames, transcribe, out_file, window_before
+                    current,
+                    data_offset,
+                    processed_frames,
+                    total_frames,
+                    transcribe,
+                    out_file,
+                    window_before,
+                    args.type_method,
+                    args.focus_guard,
+                    args.rdp_type_delay,
                 )
                 if text:
                     session_texts.append(text)
@@ -291,7 +368,16 @@ def main() -> None:
 
             if pause_hit or overflow:
                 text = process_and_type(
-                    current, data_offset, processed_frames, scanned_frames, transcribe, out_file, window_before
+                    current,
+                    data_offset,
+                    processed_frames,
+                    scanned_frames,
+                    transcribe,
+                    out_file,
+                    window_before,
+                    args.type_method,
+                    args.focus_guard,
+                    args.rdp_type_delay,
                 )
                 if text:
                     session_texts.append(text)

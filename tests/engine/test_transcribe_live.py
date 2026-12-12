@@ -123,6 +123,8 @@ class TestLoadBackendBranching:
 
             # CUDA won outright -- OpenVINO's own availability is never even checked.
             mock_ov.is_available.assert_not_called()
+            # CUDA runs the large model (not the CPU path's `small`) -- it can afford to.
+            mock_cu.try_load_model.assert_called_once_with("large-v3-turbo")
             assert result == "hi"
 
     def test_auto_prefers_openvino_when_cuda_unavailable(self):
@@ -203,6 +205,66 @@ class TestLoadBackendBranching:
             transcribe(np.zeros(1600, dtype=np.float32))
 
             _, kwargs = mock_model.transcribe.call_args
+            assert "hotwords" not in kwargs
+
+
+class TestPromptPrimerAndContext:
+    """The CPU/CUDA faster-whisper path passes a language primer plus a rolling transcript
+    tail as initial_prompt, to improve punctuation/casing and keep context across pauses --
+    without disturbing the separate hotwords parameter (see _build_transcribe)."""
+
+    @staticmethod
+    def _cpu_model(segment_text: str):
+        model = MagicMock()
+        model.transcribe.return_value = ([MagicMock(text=segment_text)], None)
+        return model
+
+    def test_german_primer_is_passed_as_initial_prompt(self):
+        with patch("transcribe_live.ov") as mock_ov, \
+             patch("transcribe_live.cu") as mock_cu, \
+             patch("faster_whisper.WhisperModel") as mock_model_cls:
+            mock_ov.is_available.return_value = False
+            mock_cu.try_load_model.return_value = None
+            mock_model_cls.return_value = self._cpu_model(" hallo")
+
+            transcribe = tl.load_backend("cpu", "de")
+            transcribe(np.zeros(1600, dtype=np.float32))
+
+            _, kwargs = mock_model_cls.return_value.transcribe.call_args
+            assert "ä" in kwargs["initial_prompt"]  # the primer carries real umlauts
+            assert "Deutsch" in kwargs["initial_prompt"]
+
+    def test_transcript_tail_is_carried_into_the_next_chunk(self):
+        with patch("transcribe_live.ov") as mock_ov, \
+             patch("transcribe_live.cu") as mock_cu, \
+             patch("faster_whisper.WhisperModel") as mock_model_cls:
+            mock_ov.is_available.return_value = False
+            mock_cu.try_load_model.return_value = None
+            model = self._cpu_model(" erster teil")
+            mock_model_cls.return_value = model
+
+            transcribe = tl.load_backend("cpu", "de")
+            transcribe(np.zeros(1600, dtype=np.float32))  # first chunk
+            transcribe(np.zeros(1600, dtype=np.float32))  # second chunk sees the first's text
+
+            _, kwargs = model.transcribe.call_args  # the most recent (second) call
+            assert "erster teil" in kwargs["initial_prompt"]
+
+    def test_no_initial_prompt_for_a_language_without_a_primer(self):
+        with patch("transcribe_live.ov") as mock_ov, \
+             patch("transcribe_live.cu") as mock_cu, \
+             patch("faster_whisper.WhisperModel") as mock_model_cls:
+            mock_ov.is_available.return_value = False
+            mock_cu.try_load_model.return_value = None
+            model = MagicMock()
+            model.transcribe.return_value = ([], None)
+            mock_model_cls.return_value = model
+
+            transcribe = tl.load_backend("cpu", "xx", hotwords="")
+            transcribe(np.zeros(1600, dtype=np.float32))
+
+            _, kwargs = model.transcribe.call_args
+            assert "initial_prompt" not in kwargs
             assert "hotwords" not in kwargs
 
 
